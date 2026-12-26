@@ -104,7 +104,8 @@ py -3.12 -m venv .venv
 ├─ results/                訓練紀錄與評估數字
 ├─ tests/test_model.py     模型正確性檢查
 ├─ start_demo.bat          Windows 一鍵啟動 Demo
-└─ requirements.txt        Python 套件
+├─ requirements.txt        Python 套件
+└─ LICENSE                 MIT License
 ```
 
 ## 從頭重現
@@ -122,6 +123,10 @@ py -3.12 -m venv .venv
 ```powershell
 .venv\Scripts\python.exe -m report.make --figures
 ```
+
+## 授權
+
+本專案的程式碼以 [MIT License](LICENSE) 授權。`data/raw/` 裡的 Quick, Draw! 資料不適用 MIT License，它屬於 Google，授權是 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，使用時需要標示出處。
 
 ## 參考文獻
 
