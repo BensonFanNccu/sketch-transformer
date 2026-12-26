@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+node_modules/
+~$*
+
+# 編碼後的快取超過 GitHub 的 100 MB 單檔上限，第一次執行時會從 data/raw 自動重建
+data/cache/
+results/samples/
+
+# 不公開的檔案：簡報檔（檔名含個人資訊）與課堂照片
+report/*.pptx
+docs/
+
+# 給 Claude Code 的開發說明，只留在本機
+CLAUDE.md

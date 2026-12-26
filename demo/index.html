@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>手繪草圖生成 Demo</title>
+<style>
+:root{--bg:#0d2a4a;--panel:#123660;--line:#2c5a8c;--ink:#f2f7ff;--mute:#a9c4e4;--amber:#ffb547}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 "Microsoft JhengHei","Noto Sans TC",sans-serif;min-height:100vh}
+main{max-width:1320px;margin:0 auto;padding:10px 24px 12px}
+header{display:flex;align-items:baseline;gap:18px;margin-bottom:8px}
+h1{font-size:28px;margin:0}h2{font-size:21px;margin:0 0 2px}
+.mute{color:var(--mute);font-size:15px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:26px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 18px}
+canvas{display:block;width:100%;height:clamp(230px,calc(100vh - 402px),620px);border-radius:6px;background:var(--bg);margin:8px 0}
+#pad{cursor:crosshair;touch-action:none}
+button{font:inherit;color:var(--ink);background:transparent;border:1px solid #5f8dbf;border-radius:6px;padding:6px 13px;cursor:pointer}
+button:hover{background:#1d4a7d}button:focus-visible{outline:3px solid var(--amber)}
+button.on{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:700}
+.row{display:flex;flex-wrap:wrap;gap:9px;align-items:center;margin-top:9px}
+label{display:flex;align-items:center;gap:8px;font-size:15px}input[type=range]{width:120px;accent-color:var(--amber)}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--amber)}
+output{min-width:28px;font-variant-numeric:tabular-nums}
+#thumbs{display:grid;grid-template-columns:repeat(10,1fr);gap:6px;margin-top:8px}#thumbs button{max-height:52px;width:100%}
+#thumbs button{padding:2px;aspect-ratio:1}#thumbs svg{display:block;width:100%;height:100%}
+.bar{display:grid;grid-template-columns:78px 1fr 56px;gap:10px;align-items:center;font-size:15px;height:21px}
+.track{height:13px;background:var(--bg);border-radius:3px;overflow:hidden}
+.fill{height:100%;width:0;background:#7fa9d6}.top .fill{background:var(--amber)}.top{font-weight:700}
+.bar span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+#msg,#gmsg{min-height:25px}
+</style></head><body><main>
+<header><h1>手繪草圖生成</h1><span class="mute" id="info"></span></header>
+<div class="cols">
+<section><h2>模型畫圖</h2><div class="mute">從 P(x | y) 一步一步取樣，每一步是「動作、Δx、Δy」</div>
+<canvas id="gen" width="1040" height="800"></canvas>
+<div class="row" id="cls"></div>
+<div class="row"><label>temperature <input id="temp" type="range" min="0.3" max="1.3" step="0.1" value="0.6"><output id="tv"></output></label>
+<label title="類別要強調幾倍：1 是原本的模型，越大越強調類別">類別強調 w <input id="gd" type="range" min="1" max="4" step="0.5" value="2"><output id="gv"></output></label>
+<label><input id="glow" type="checkbox" checked>顯示 attention</label></div>
+<div class="mute" id="gmsg"></div></section>
+<section><h2>模型猜圖</h2><div class="mute">比較 P(x | y) 的大小，用 Bayes 定理得到 P(y | x)</div>
+<canvas id="pad" width="1040" height="800"></canvas>
+<div class="row"><button id="guess">猜我畫的</button><button id="clear">清除</button><span class="mute" id="msg">可以直接在畫布上畫，或點選下面準備好的草圖。</span></div>
+<div id="thumbs"></div><div id="bars" style="margin-top:7px"></div></section>
+</div></main>
+<script>
+const ZH={airplane:"飛機",helicopter:"直升機",submarine:"潛水艇",motorbike:"機車",cannon:"大砲"};
+const $=i=>document.getElementById(i),Hh=800,S=6,OY=(Hh-128*S)/2;
+// 畫布的內部寬度跟著版面比例走，線條才不會變形
+const W=Math.round(Hh*$("gen").clientWidth/$("gen").clientHeight),OX=(W-128*S)/2;$("gen").width=$("pad").width=W;
+const px=x=>OX+x*S,py=y=>OY+y*S;
+const post=async(u,b)=>{const r=await fetch(u,{method:"POST",body:JSON.stringify(b)});return r.json()};
+let info,names,tokGen=0,tokPad=0,strokes=[],cur=null;
+function grid(c){c.fillStyle="#0d2a4a";c.fillRect(0,0,W,Hh);c.lineWidth=1;
+ for(let i=0;i<=W;i+=40){c.strokeStyle=i%200?"#163c66":"#214f82";c.beginPath();c.moveTo(i,0);c.lineTo(i,Hh);c.stroke()}
+ for(let i=0;i<=Hh;i+=40){c.strokeStyle=i%200?"#163c66":"#214f82";c.beginPath();c.moveTo(0,i);c.lineTo(W,i);c.stroke()}}
+function lines(c,seq,n){c.strokeStyle="#f2f7ff";c.lineWidth=6;c.lineCap=c.lineJoin="round";c.beginPath();
+ for(let i=0;i<n;i++){const[k,x,y]=seq[i];if(k==2)break;k==1?c.moveTo(px(x),py(y)):c.lineTo(px(x),py(y))}c.stroke()}
+// attn[t][j]：預測第 t 步時對第 j 個 token 的權重；j=0 是類別 token，j>=1 是第 j-1 步
+function drawGlow(c,seq,a){if(!a)return;const pts=a.slice(1);const m=Math.max(...pts,1e-6);
+ pts.forEach((w,j)=>{const r=w/m;if(r<.08||!seq[j])return;c.globalAlpha=.25+.55*r;c.fillStyle="#ffb547";
+  c.beginPath();c.arc(px(seq[j][1]),py(seq[j][2]),5+17*Math.sqrt(r),0,7);c.fill()});c.globalAlpha=1}
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function generate(cls,btn){const me=++tokGen,c=$("gen").getContext("2d");
+ document.querySelectorAll("#cls button").forEach(b=>b.classList.toggle("on",b==btn));$("gmsg").textContent="模型計算中…";
+ const r=await post("/api/generate",{cls,temperature:+$("temp").value,guidance:+$("gd").value});if(me!=tokGen)return;
+ if(r.error){$("gmsg").textContent="發生錯誤："+r.error;return}
+ const n=r.seq.findIndex(s=>s[0]==2),N=n<0?r.seq.length:n;
+ for(let t=1;t<=N;t++){if(me!=tokGen)return;grid(c);lines(c,r.seq,t);if($("glow").checked&&t<N)drawGlow(c,r.seq,r.attn[t]);
+  $("gmsg").textContent=`第 ${t} / ${N} 步`+($("glow").checked?"，橘色圓點是模型決定下一步時正在看的位置":"");await wait(85)}
+ grid(c);lines(c,r.seq,N);$("gmsg").textContent=`完成，共 ${N} 步（seed ${r.seed}）`}
+function bars(p){const b=Math.max(...p);$("bars").innerHTML=p.map((v,i)=>`<div class="bar ${v==b&&b>.21?"top":""}"><span>${names[i]}</span><div class="track"><div class="fill" style="width:${v*100}%"></div></div><span>${(v*100).toFixed(0)}%</span></div>`).join("")}
+async function classify(body,truth){const me=++tokPad,c=$("pad").getContext("2d");const r=await post("/api/classify",body);if(me!=tokPad)return;
+ if(r.error){$("msg").textContent=r.error;return}const N=r.seq.length;
+ for(let t=1;t<=N;t++){if(me!=tokPad)return;grid(c);lines(c,r.seq,t);bars(r.post[t-1]);$("msg").textContent=`已看 ${t} / ${N} 步`;await wait(45)}
+ const p=r.post[N-1],g=p.indexOf(Math.max(...p));
+ $("msg").textContent=`模型猜：${names[g]}`+(truth!=null?`（正確答案：${names[truth]}）`:"")+(r.cut?"，圖太長，只看前 96 步":"")}
+function padReset(){tokPad++;strokes=[];cur=null;grid($("pad").getContext("2d"));bars(names.map(_=>1/names.length))}
+const pad=$("pad"),pos=e=>{const r=pad.getBoundingClientRect();return[(e.clientX-r.left)*W/r.width,(e.clientY-r.top)*Hh/r.height]};
+let mine=false;
+pad.onpointerdown=e=>{if(!mine){padReset();mine=true}tokPad++;pad.setPointerCapture(e.pointerId);cur=[pos(e)];strokes.push(cur);redraw()};
+pad.onpointermove=e=>{if(cur){cur.push(pos(e));redraw()}};pad.onpointerup=pad.onpointercancel=()=>{cur=null};
+function redraw(){const c=pad.getContext("2d");grid(c);c.strokeStyle="#f2f7ff";c.lineWidth=6;c.lineCap=c.lineJoin="round";
+ for(const s of strokes){c.beginPath();s.forEach((p,i)=>i?c.lineTo(...p):c.moveTo(...p));c.stroke()}}
+$("clear").onclick=()=>{mine=true;padReset();$("msg").textContent="畫一個："+names.join("、")};
+$("guess").onclick=()=>{if(!strokes.length){$("msg").textContent="請先在畫布上畫圖。";return}const s=strokes;mine=false;classify({strokes:s})};
+for(const[a,b]of[["temp","tv"],["gd","gv"]]){const f=()=>$(b).textContent=(+$(a).value).toFixed(1);$(a).oninput=f;f()}
+(async()=>{info=await(await fetch("/api/info")).json();names=info.classes.map(c=>ZH[c]||c);
+ $("info").textContent=`decoder-only Transformer，${(info.params/1e6).toFixed(2)}M 參數，在本機 ${info.device=="cuda"?"GPU":"CPU"} 執行`;
+ names.concat("不指定類別").forEach((n,i)=>{const b=document.createElement("button");b.textContent=n;b.onclick=()=>generate(i<names.length?i:null,b);$("cls").append(b)});
+ info.samples.forEach((s,i)=>{const b=document.createElement("button");b.setAttribute("aria-label","草圖 "+(i+1));
+  let d="";for(const[k,,,x,y]of s.seq){if(k==2)break;d+=(k==1?"M":"L")+x+" "+y}
+  b.innerHTML=`<svg viewBox="0 0 128 128"><path d="${d}" fill="none" stroke="#f2f7ff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  b.onclick=()=>{mine=false;strokes=[];classify({seq:s.seq},s.label)};$("thumbs").append(b)});
+ grid($("gen").getContext("2d"));padReset()})();
+</script></body></html>
